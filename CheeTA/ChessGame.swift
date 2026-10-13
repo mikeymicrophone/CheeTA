@@ -37,6 +37,75 @@ final class ChessGame: ObservableObject {
     @Published private(set) var halfmoveClock: Int
     @Published private(set) var fullmoveNumber: Int
 
+    // MARK: - Derived-state caches
+
+    private struct CorridorCacheKey: Hashable {
+        let board: [Square: Piece]
+    }
+
+    private struct PulseCacheKey: Hashable {
+        let board: [Square: Piece]
+        let currentPlayer: Player
+        let castlingRights: CastlingRights
+        let enPassantTarget: Square?
+        let candidateSquares: Set<Square>
+        let isPulseEnabled: Bool
+        let status: PositionStatus
+    }
+
+    private var corridorCacheKey: CorridorCacheKey?
+    private var cachedAllCorridors: [ThreatCorridor] = []
+    private var cachedEnemyCorridors: [ThreatCorridor] = []
+    private var cachedGroupedAll: [Square: [ThreatCorridor]] = [:]
+    private var cachedGroupedEnemy: [Square: [ThreatCorridor]] = [:]
+    private var pulseCacheKey: PulseCacheKey?
+    private var cachedPulseSquares: Set<Square> = []
+
+    private func ensureCorridorCache() {
+        let key = CorridorCacheKey(board: board)
+        guard corridorCacheKey != key else { return }
+        corridorCacheKey = key
+        cachedAllCorridors = board.map { origin, piece in
+            ThreatCorridor(
+                origin: origin,
+                endpoint: nil,
+                piece: piece,
+                threatenedSquares: Set(Self.attackSquares(from: origin, on: board))
+            )
+        }
+        cachedEnemyCorridors = board.flatMap { origin, piece in
+            Self.enemyContactCorridors(from: origin, piece: piece, on: board)
+        }
+        cachedGroupedAll = Self.groupCorridors(cachedAllCorridors, on: board)
+        cachedGroupedEnemy = Self.groupCorridors(cachedEnemyCorridors, on: board)
+    }
+
+    private static func groupCorridors(
+        _ corridors: [ThreatCorridor], on board: [Square: Piece]
+    ) -> [Square: [ThreatCorridor]] {
+        var grouped: [Square: [ThreatCorridor]] = [:]
+        for corridor in corridors {
+            for square in corridor.threatenedSquares {
+                guard board[square]?.player == corridor.piece.player.opponent else { continue }
+                guard corridor.endpoint == square
+                    || (corridor.endpoint == nil && corridor.threatenedSquares.contains(square))
+                else { continue }
+                grouped[square, default: []].append(corridor)
+            }
+        }
+        return grouped
+    }
+
+    /// Corridors grouped by the threatened enemy-occupied square. Views should
+    /// use this instead of filtering the full corridor list per square.
+    func groupedThreatCorridors(for mode: ThreatDisplayMode) -> [Square: [ThreatCorridor]] {
+        ensureCorridorCache()
+        switch mode {
+        case .allThreats: return cachedGroupedAll
+        case .enemyContact: return cachedGroupedEnemy
+        }
+    }
+
     private var openingBoard: [Square: Piece]
     private var openingPlayer: Player
     private var openingCastlingRights: CastlingRights
@@ -130,10 +199,22 @@ final class ChessGame: ObservableObject {
     /// The current player's movable pieces pulse until the player taps one.
     /// Once a manual set exists, only those chosen candidates pulse.
     var candidatePulseSquares: Set<Square> {
-        guard isPulseEnabled, !status.isFinished else { return [] }
+        let key = PulseCacheKey(
+            board: board, currentPlayer: currentPlayer,
+            castlingRights: castlingRights, enPassantTarget: enPassantTarget,
+            candidateSquares: candidateSquares, isPulseEnabled: isPulseEnabled,
+            status: status
+        )
+        if pulseCacheKey == key { return cachedPulseSquares }
+        pulseCacheKey = key
+        guard isPulseEnabled, !status.isFinished else {
+            cachedPulseSquares = []
+            return cachedPulseSquares
+        }
         let movable = movableSquares(for: currentPlayer)
         let chosen = candidateSquares.intersection(movable)
-        return chosen.isEmpty ? movable : chosen
+        cachedPulseSquares = chosen.isEmpty ? movable : chosen
+        return cachedPulseSquares
     }
 
     func reset() {
@@ -283,28 +364,15 @@ final class ChessGame: ObservableObject {
     /// Every piece passively contributes a corridor. This semantic threat map
     /// is always current; the view decides whether the player sees it.
     var threatCorridors: [ThreatCorridor] {
-        board.map { origin, piece in
-            ThreatCorridor(
-                origin: origin,
-                endpoint: nil,
-                piece: piece,
-                threatenedSquares: Set(Self.attackSquares(from: origin, on: board))
-            )
-        }
+        ensureCorridorCache()
+        return cachedAllCorridors
     }
 
     func threatCorridors(for mode: ThreatDisplayMode) -> [ThreatCorridor] {
+        ensureCorridorCache()
         switch mode {
-        case .enemyContact:
-            board.flatMap { origin, piece in
-                Self.enemyContactCorridors(
-                    from: origin,
-                    piece: piece,
-                    on: board
-                )
-            }
-        case .allThreats:
-            threatCorridors
+        case .enemyContact: return cachedEnemyCorridors
+        case .allThreats: return cachedAllCorridors
         }
     }
 
