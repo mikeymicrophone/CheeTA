@@ -45,7 +45,7 @@ enum ChessPieceMeshes {
         add(cached("rook-body", rookProfile), color: body, to: root)
         add(cached("rook-cornice") { ring(radius: 0.258, tube: 0.016) }, y: 0.748, color: accent, to: root)
         add(
-            .generateCylinder(height: 0.05, radius: 0.148),
+            cylinderMesh(height: 0.05, radius: 0.148),
             y: 0.792,
             color: recessed(body),
             to: root
@@ -54,7 +54,7 @@ enum ChessPieceMeshes {
         for index in 0..<4 {
             let angle = Float(index) * (.pi / 2)
             add(
-                .generateBox(size: [0.118, 0.148, 0.072], cornerRadius: 0.012),
+                boxMesh(size: [0.118, 0.148, 0.072], cornerRadius: 0.012),
                 position: [cos(angle) * 0.210, 0.890, sin(angle) * 0.210],
                 color: body,
                 to: root
@@ -75,7 +75,7 @@ enum ChessPieceMeshes {
 
         for x in [Float(-0.055), 0.055] {
             let ear = ModelEntity(
-                mesh: .generateCone(height: 0.11, radius: 0.028),
+                mesh: coneMesh(height: 0.11, radius: 0.028),
                 materials: [pieceMaterial(color: body)]
             )
             ear.position = [x, 1.155, 0.055]
@@ -86,7 +86,7 @@ enum ChessPieceMeshes {
 
         for x in [Float(-0.092), 0.092] {
             add(
-                .generateSphere(radius: 0.018),
+                sphereMesh(radius: 0.018),
                 position: [x, 0.955, -0.175],
                 color: recessed(body),
                 to: root
@@ -102,7 +102,7 @@ enum ChessPieceMeshes {
         // Sit the cut on the mitre surface facing +Z so the default camera
         // reads the bishop's traditional cleft instead of a plain egg.
         let cleft = ModelEntity(
-            mesh: .generateBox(size: [0.078, 0.38, 0.05], cornerRadius: 0.014),
+            mesh: boxMesh(size: [0.078, 0.38, 0.05], cornerRadius: 0.014),
             materials: [pieceMaterial(color: recessed(accent))]
         )
         cleft.position = [0, 0.93, 0.142]
@@ -114,19 +114,19 @@ enum ChessPieceMeshes {
         add(cached("queen-body", queenProfile), color: body, to: root)
         add(cached("queen-collar") { ring(radius: 0.150, tube: 0.016) }, y: 0.878, color: accent, to: root)
         add(cached("queen-rim") { ring(radius: 0.196, tube: 0.014) }, y: 1.040, color: accent, to: root)
-        add(.generateSphere(radius: 0.068), y: 1.088, color: accent, to: root)
+        add(sphereMesh(radius: 0.068), y: 1.088, color: accent, to: root)
 
         for index in 0..<8 {
             let angle = Float(index) * (.pi / 4)
             let radial = SIMD3<Float>(cos(angle), 0, sin(angle))
             let spike = ModelEntity(
-                mesh: .generateCone(height: 0.148, radius: 0.026),
+                mesh: coneMesh(height: 0.148, radius: 0.026),
                 materials: [pieceMaterial(color: body)]
             )
             spike.position = radial * 0.172 + [0, 1.078, 0]
             spike.orientation = simd_quatf(angle: 0.14, axis: SIMD3(-radial.z, 0, radial.x))
             let pearl = ModelEntity(
-                mesh: .generateSphere(radius: 0.022),
+                mesh: sphereMesh(radius: 0.022),
                 materials: [pieceMaterial(color: accent)]
             )
             pearl.position.y = 0.088
@@ -139,15 +139,15 @@ enum ChessPieceMeshes {
         add(cached("king-body", kingProfile), color: body, to: root)
         add(cached("king-collar") { ring(radius: 0.152, tube: 0.016) }, y: 0.762, color: accent, to: root)
         add(cached("king-circlet") { ring(radius: 0.162, tube: 0.015) }, y: 1.068, color: accent, to: root)
-        add(.generateSphere(radius: 0.068), y: 1.145, color: accent, to: root)
+        add(sphereMesh(radius: 0.068), y: 1.145, color: accent, to: root)
         add(
-            .generateBox(size: [0.068, 0.32, 0.056], cornerRadius: 0.016),
+            boxMesh(size: [0.068, 0.32, 0.056], cornerRadius: 0.016),
             y: 1.318,
             color: body,
             to: root
         )
         add(
-            .generateBox(size: [0.228, 0.066, 0.056], cornerRadius: 0.016),
+            boxMesh(size: [0.228, 0.066, 0.056], cornerRadius: 0.016),
             y: 1.348,
             color: body,
             to: root
@@ -393,9 +393,38 @@ enum ChessPieceMeshes {
         )
     }
 
-    // MARK: - Mesh cache
+    // MARK: - Mesh / material cache
 
     private static var cache: [String: MeshResource] = [:]
+    private static var materialCache: [String: PhysicallyBasedMaterial] = [:]
+
+    /// Shared primitive meshes (boxes, spheres, cones, cylinders) so a piece
+    /// rebuild never re-generates and re-uploads identical geometry.
+    static func sharedMesh(_ key: String, _ build: () -> MeshResource) -> MeshResource {
+        cached(key, build)
+    }
+
+    static func boxMesh(size: SIMD3<Float>, cornerRadius: Float = 0) -> MeshResource {
+        sharedMesh("box-\(size.x)-\(size.y)-\(size.z)-\(cornerRadius)") {
+            .generateBox(size: size, cornerRadius: cornerRadius)
+        }
+    }
+
+    static func sphereMesh(radius: Float) -> MeshResource {
+        sharedMesh("sphere-\(radius)") { .generateSphere(radius: radius) }
+    }
+
+    static func cylinderMesh(height: Float, radius: Float) -> MeshResource {
+        sharedMesh("cylinder-\(height)-\(radius)") {
+            .generateCylinder(height: height, radius: radius)
+        }
+    }
+
+    static func coneMesh(height: Float, radius: Float) -> MeshResource {
+        sharedMesh("cone-\(height)-\(radius)") {
+            .generateCone(height: height, radius: radius)
+        }
+    }
 
     private static func cached(_ key: String, _ profile: [ProfilePoint]) -> MeshResource {
         cached(key) { lathe(profile, name: key) }
@@ -774,6 +803,10 @@ enum ChessPieceMeshes {
     }
 
     private static func pieceMaterial(color: UIColor) -> PhysicallyBasedMaterial {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let key = "\(red)-\(green)-\(blue)-\(alpha)"
+        if let cached = materialCache[key] { return cached }
         var material = PhysicallyBasedMaterial()
         material.baseColor = .init(tint: color)
         material.metallic = 0.22
@@ -781,6 +814,7 @@ enum ChessPieceMeshes {
         material.clearcoat = 0.5
         material.clearcoatRoughness = 0.36
         material.specular = 0.56
+        materialCache[key] = material
         return material
     }
 

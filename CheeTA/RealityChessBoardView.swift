@@ -256,13 +256,15 @@ private final class BoardCameraState {
     }
 
     /// Two-finger drag, in the current view's plane: the board follows the
-    /// fingers so a zoomed corner can be pulled into frame.
+    /// fingers so a zoomed corner can be pulled into frame. The look-at point
+    /// travels against the drag, because moving it with the fingers carries the
+    /// camera along and slides the board the opposite way.
     func pan(by screenDelta: CGSize) {
         let scale = distance * 0.0016
         let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
         let intoScene = SIMD3<Float>(-sin(yaw), 0, -cos(yaw))
-        let world = right * (Float(screenDelta.width) * scale)
-            + intoScene * (-Float(screenDelta.height) * scale)
+        let world = right * (-Float(screenDelta.width) * scale)
+            + intoScene * (Float(screenDelta.height) * scale)
         target = clampedTarget(startTarget + world)
     }
 
@@ -734,11 +736,72 @@ enum RealityBoardScene {
         ]
     }
 
+    // MARK: - Shared assets
+
+    private static var meshCache: [String: MeshResource] = [:]
+    private static var materialCache: [String: SimpleMaterial] = [:]
+
+    private static func cachedMesh(_ key: String, _ build: () -> MeshResource) -> MeshResource {
+        if let mesh = meshCache[key] { return mesh }
+        let mesh = build()
+        meshCache[key] = mesh
+        return mesh
+    }
+
+    static func boxMesh(size: SIMD3<Float>, cornerRadius: Float = 0) -> MeshResource {
+        cachedMesh("box-\(size.x)-\(size.y)-\(size.z)-\(cornerRadius)") {
+            .generateBox(size: size, cornerRadius: cornerRadius)
+        }
+    }
+
+    static func cylinderMesh(height: Float, radius: Float) -> MeshResource {
+        cachedMesh("cyl-\(height)-\(radius)") { .generateCylinder(height: height, radius: radius) }
+    }
+
+    static func coneMesh(height: Float, radius: Float) -> MeshResource {
+        cachedMesh("cone-\(height)-\(radius)") { .generateCone(height: height, radius: radius) }
+    }
+
+    private static func sharedMaterial(
+        color: UIColor, metallic: Bool, roughness: Float
+    ) -> SimpleMaterial {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let key = "\(r)-\(g)-\(b)-\(a)-\(metallic)-\(roughness)"
+        if let cached = materialCache[key] { return cached }
+        let material = SimpleMaterial(
+            color: color, roughness: .float(roughness), isMetallic: metallic
+        )
+        materialCache[key] = material
+        return material
+    }
+
+    /// Built once and replayed by every pulse marker.
+    private static var sharedPulseAnimation: AnimationResource? = {
+        do {
+            let grow = try AnimationResource.generate(with: FromToByAnimation<Transform>(
+                from: Transform(scale: [0.82, 1, 0.82]),
+                to: Transform(scale: [1.04, 1, 1.04]),
+                duration: 0.72, timing: .easeInOut, bindTarget: .transform))
+            let shrink = try AnimationResource.generate(with: FromToByAnimation<Transform>(
+                from: Transform(scale: [1.04, 1, 1.04]),
+                to: Transform(scale: [0.82, 1, 0.82]),
+                duration: 0.72, timing: .easeInOut, bindTarget: .transform))
+            let brighten = try AnimationResource.generate(with: FromToByAnimation<Float>(
+                from: 0.48, to: 1.0, duration: 0.72, timing: .easeInOut, bindTarget: .opacity))
+            let dim = try AnimationResource.generate(with: FromToByAnimation<Float>(
+                from: 1.0, to: 0.48, duration: 0.72, timing: .easeInOut, bindTarget: .opacity))
+            let scalePulse = try AnimationResource.sequence(with: [grow, shrink])
+            let opacityPulse = try AnimationResource.sequence(with: [brighten, dim])
+            return try AnimationResource.group(with: [scalePulse, opacityPulse])
+        } catch { return nil }
+    }()
+
     private static func makeBoardBase(opacity: Float) -> Entity {
         let root = Entity()
 
         let rim = model(
-            .generateBox(size: [8.55, 0.22, 8.55], cornerRadius: 0.18),
+            boxMesh(size: [8.55, 0.22, 8.55], cornerRadius: 0.18),
             color: UIColor(red: 0.09, green: 0.11, blue: 0.11, alpha: 1),
             metallic: true,
             roughness: 0.32
@@ -748,7 +811,7 @@ enum RealityBoardScene {
         root.addChild(rim)
 
         let plinth = model(
-            .generateBox(size: [8.9, 0.13, 8.9], cornerRadius: 0.22),
+            boxMesh(size: [8.9, 0.13, 8.9], cornerRadius: 0.22),
             color: UIColor(red: 0.03, green: 0.04, blue: 0.045, alpha: 1),
             metallic: true,
             roughness: 0.24
@@ -771,7 +834,7 @@ enum RealityBoardScene {
             : UIColor(red: 0.76, green: 0.68, blue: 0.50, alpha: 1)
 
         let tile = model(
-            .generateBox(size: [0.985, tileHeight, 0.985], cornerRadius: 0.025),
+            boxMesh(size: [0.985, tileHeight, 0.985], cornerRadius: 0.025),
             color: color,
             roughness: 0.58
         )
@@ -817,7 +880,7 @@ enum RealityBoardScene {
     private static func makeCandidatePulseMarker() -> Entity {
         let root = Entity()
         let disc = model(
-            .generateCylinder(height: 0.032, radius: 0.48),
+            cylinderMesh(height: 0.032, radius: 0.48),
             color: .systemOrange,
             metallic: true,
             roughness: 0.18
@@ -826,49 +889,8 @@ enum RealityBoardScene {
         disc.transform = Transform(scale: [0.82, 1, 0.82])
         root.addChild(disc)
 
-        do {
-            let grow = try AnimationResource.generate(
-                with: FromToByAnimation<Transform>(
-                    from: Transform(scale: [0.82, 1, 0.82]),
-                    to: Transform(scale: [1.04, 1, 1.04]),
-                    duration: 0.72,
-                    timing: .easeInOut,
-                    bindTarget: .transform
-                )
-            )
-            let shrink = try AnimationResource.generate(
-                with: FromToByAnimation<Transform>(
-                    from: Transform(scale: [1.04, 1, 1.04]),
-                    to: Transform(scale: [0.82, 1, 0.82]),
-                    duration: 0.72,
-                    timing: .easeInOut,
-                    bindTarget: .transform
-                )
-            )
-            let brighten = try AnimationResource.generate(
-                with: FromToByAnimation<Float>(
-                    from: 0.48,
-                    to: 1.0,
-                    duration: 0.72,
-                    timing: .easeInOut,
-                    bindTarget: .opacity
-                )
-            )
-            let dim = try AnimationResource.generate(
-                with: FromToByAnimation<Float>(
-                    from: 1.0,
-                    to: 0.48,
-                    duration: 0.72,
-                    timing: .easeInOut,
-                    bindTarget: .opacity
-                )
-            )
-            let scalePulse = try AnimationResource.sequence(with: [grow, shrink])
-            let opacityPulse = try AnimationResource.sequence(with: [brighten, dim])
-            let pulse = try AnimationResource.group(with: [scalePulse, opacityPulse])
+        if let pulse = sharedPulseAnimation {
             disc.playAnimation(pulse.repeat())
-        } catch {
-            // A static marker still communicates candidacy if animation setup fails.
         }
 
         return root
@@ -888,14 +910,14 @@ enum RealityBoardScene {
                 let bar: ModelEntity
                 if edge < 2 {
                     bar = model(
-                        .generateBox(size: [segmentLength + 0.006, overlayHeight, thickness]),
+                        boxMesh(size: [segmentLength + 0.006, overlayHeight, thickness]),
                         color: color,
                         roughness: 0.24
                     )
                     bar.position = [offset, 0, edge == 0 ? -outer / 2 : outer / 2]
                 } else {
                     bar = model(
-                        .generateBox(size: [thickness, overlayHeight, segmentLength + 0.006]),
+                        boxMesh(size: [thickness, overlayHeight, segmentLength + 0.006]),
                         color: color,
                         roughness: 0.24
                     )
@@ -929,7 +951,7 @@ enum RealityBoardScene {
         let material = color.withAlphaComponent(0.92)
 
         let shaft = model(
-            .generateBox(size: [0.17, 0.055, shaftLength], cornerRadius: 0.025),
+            boxMesh(size: [0.17, 0.055, shaftLength], cornerRadius: 0.025),
             color: material,
             metallic: true,
             roughness: 0.2
@@ -938,7 +960,7 @@ enum RealityBoardScene {
         root.addChild(shaft)
 
         let head = model(
-            .generateCone(height: headLength, radius: 0.24),
+            coneMesh(height: headLength, radius: 0.24),
             color: material,
             metallic: true,
             roughness: 0.2
@@ -960,7 +982,7 @@ enum RealityBoardScene {
 
         for z in [-outer / 2, outer / 2] {
             let bar = model(
-                .generateBox(size: [outer, overlayHeight, thickness]),
+                boxMesh(size: [outer, overlayHeight, thickness]),
                 color: materialColor,
                 roughness: 0.24
             )
@@ -969,7 +991,7 @@ enum RealityBoardScene {
         }
         for x in [-outer / 2, outer / 2] {
             let bar = model(
-                .generateBox(size: [thickness, overlayHeight, outer]),
+                boxMesh(size: [thickness, overlayHeight, outer]),
                 color: materialColor,
                 roughness: 0.24
             )
@@ -981,7 +1003,7 @@ enum RealityBoardScene {
 
     private static func makeFlatMarker(color: UIColor) -> ModelEntity {
         model(
-            .generateBox(size: [0.94, 0.018, 0.94], cornerRadius: 0.018),
+            boxMesh(size: [0.94, 0.018, 0.94], cornerRadius: 0.018),
             color: color,
             roughness: 0.35
         )
@@ -993,11 +1015,6 @@ enum RealityBoardScene {
         metallic: Bool = false,
         roughness: Float = 0.45
     ) -> ModelEntity {
-        let material = SimpleMaterial(
-            color: color,
-            roughness: .float(roughness),
-            isMetallic: metallic
-        )
-        return ModelEntity(mesh: mesh, materials: [material])
+        ModelEntity(mesh: mesh, materials: [sharedMaterial(color: color, metallic: metallic, roughness: roughness)])
     }
 }
