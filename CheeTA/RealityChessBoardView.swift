@@ -15,15 +15,13 @@ struct RealityChessBoardView: View {
     @State private var lightRig = BoardLightRig()
 
     var body: some View {
-        let visibleCorridors = game.threatCorridors(for: threatDisplayMode)
-
         RealityView { content in
             let sceneRoot = Entity()
             sceneRoot.name = RealityBoardScene.sceneRootName
             content.add(sceneRoot)
 
-            // The rig is a sibling of the scene root so a board rebuild, which
-            // wipes its children every update, never takes the light with it.
+            // The rig is a sibling of the scene root so board syncs never
+            // disturb the light.
             lightRig.attach(to: content)
             lightRig.isLoose = isLightLoose
 
@@ -42,7 +40,7 @@ struct RealityChessBoardView: View {
             RealityBoardScene.rebuild(
                 sceneRoot,
                 game: game,
-                visibleCorridors: visibleCorridors,
+                threatDisplayMode: threatDisplayMode,
                 boardOpacity: boardOpacity,
                 piecePalette: piecePalette,
                 selectedSquare: inspectSelectedSquare,
@@ -56,7 +54,7 @@ struct RealityChessBoardView: View {
             RealityBoardScene.rebuild(
                 sceneRoot,
                 game: game,
-                visibleCorridors: visibleCorridors,
+                threatDisplayMode: threatDisplayMode,
                 boardOpacity: boardOpacity,
                 piecePalette: piecePalette,
                 selectedSquare: inspectSelectedSquare,
@@ -600,10 +598,14 @@ enum RealityBoardScene {
     private static let tileHeight: Float = 0.12
     private static let overlayHeight: Float = 0.025
 
+    /// Syncs the persistent scene graph with the game: tiles and pieces are
+    /// created once and reused, overlays are rebuilt. A selection change
+    /// therefore touches only the overlay layer instead of recreating ~300
+    /// entities with fresh meshes and materials.
     static func rebuild(
         _ root: Entity,
         game: ChessGame,
-        visibleCorridors: [ThreatCorridor],
+        threatDisplayMode: ThreatDisplayMode,
         boardOpacity: Float,
         piecePalette: PiecePalette,
         selectedSquare: Square? = nil,
@@ -611,63 +613,75 @@ enum RealityBoardScene {
     ) {
         let selected = selectedSquare ?? game.selectedSquare
         let targets = legalTargets ?? game.legalTargets
-        root.children.removeAll()
-
-        let boardSurface = Entity()
-        boardSurface.addChild(makeBoardBase(opacity: boardOpacity))
-        root.addChild(boardSurface)
-
-        // Both of these are the same for all 64 squares, and both are
-        // expensive: the pulse set runs full legal-move generation for every
-        // piece. Read once per rebuild, not once per square.
+        // Both are cached in ChessGame; read once per sync, not once per square.
         let pulseSquares = game.candidatePulseSquares
-        let corridorsBySquare = Dictionary(
-            grouping: visibleCorridors.flatMap { corridor in
-                corridor.threatenedSquares.compactMap { square in
-                    marksThreatenedPiece(corridor, at: square, on: game)
-                        ? (square, corridor)
-                        : nil
-                }
-            },
-            by: \.0
-        ).mapValues { $0.map(\.1) }
+        let corridorsBySquare = game.groupedThreatCorridors(for: threatDisplayMode)
+        let paletteID = abs(paletteFingerprint(piecePalette).hashValue)
+
+        syncBoardBase(in: root, opacity: boardOpacity)
+        let tiles = layer(root, named: "tiles-layer")
+        let pieces = layer(root, named: "pieces-layer")
+        let overlays = layer(root, named: "overlays-layer")
+
+        var pieceBySquare: [String: Entity] = [:]
+        pieceBySquare.reserveCapacity(pieces.children.count)
+        for child in pieces.children where child.name.hasPrefix("piece-") {
+            pieceBySquare[String(child.name.dropFirst("piece-".count).prefix(2))] = child
+        }
 
         for rank in 0..<8 {
             for file in 0..<8 {
                 guard let square = Square(file: file, rank: rank) else { continue }
                 let position = boardPosition(for: square)
-                let squareRoot = makeSquare(square, at: position, opacity: boardOpacity)
-                boardSurface.addChild(squareRoot)
+                syncTile(in: tiles, square: square, at: position, opacity: boardOpacity)
+                syncPiece(
+                    in: pieces,
+                    bySquare: &pieceBySquare,
+                    square: square,
+                    at: position,
+                    piece: game.piece(at: square),
+                    palette: piecePalette,
+                    paletteID: paletteID
+                )
+            }
+        }
+        for (_, stale) in pieceBySquare { stale.removeFromParent() }
+
+        overlays.children.removeAll()
+        for rank in 0..<8 {
+            for file in 0..<8 {
+                guard let square = Square(file: file, rank: rank) else { continue }
+                let position = boardPosition(for: square)
 
                 let corridors = corridorsBySquare[square] ?? []
                 if !corridors.isEmpty {
                     let marker = makeThreatMarker(corridors: corridors)
                     marker.position = position + [0, tileHeight / 2 + overlayHeight / 2 + 0.012, 0]
-                    root.addChild(marker)
+                    overlays.addChild(marker)
                 }
 
                 if pulseSquares.contains(square) {
                     let marker = makeCandidatePulseMarker()
                     marker.position = position + [0, tileHeight / 2 + 0.025, 0]
-                    root.addChild(marker)
+                    overlays.addChild(marker)
                 }
 
                 if game.lastMove?.from == square || game.lastMove?.to == square {
                     let marker = makeFlatMarker(color: UIColor.systemYellow.withAlphaComponent(0.36))
                     marker.position = position + [0, tileHeight / 2 + 0.012, 0]
-                    root.addChild(marker)
+                    overlays.addChild(marker)
                 }
 
                 if game.isKingInCheck(at: square) {
                     let marker = makeFlatMarker(color: UIColor.systemRed.withAlphaComponent(0.58))
                     marker.position = position + [0, tileHeight / 2 + 0.026, 0]
-                    root.addChild(marker)
+                    overlays.addChild(marker)
                 }
 
                 if selected == square {
                     let marker = makeFrame(color: .systemYellow, thickness: 0.075)
                     marker.position = position + [0, tileHeight / 2 + 0.055, 0]
-                    root.addChild(marker)
+                    overlays.addChild(marker)
                 }
 
                 if targets.contains(square) {
@@ -681,39 +695,94 @@ enum RealityBoardScene {
                             to: position,
                             color: isCapture ? .systemRed : .systemBlue
                         )
-                        root.addChild(arrow)
+                        overlays.addChild(arrow)
                     }
 
                     if isCapture {
                         let marker = makeFrame(color: .systemRed, thickness: 0.075)
                         marker.position = position + [0, tileHeight / 2 + 0.075, 0]
-                        root.addChild(marker)
+                        overlays.addChild(marker)
                     }
-                }
-
-                if let piece = game.piece(at: square) {
-                    let pieceEntity = makePiece(piece, palette: piecePalette)
-                    pieceEntity.position = position + [0, tileHeight / 2, 0]
-                    root.addChild(pieceEntity)
                 }
             }
         }
     }
 
-    /// A broad threat map has no endpoint, so pair its attack squares with the
-    /// live board. In both modes, empty path squares never receive a marker.
-    private static func marksThreatenedPiece(
-        _ corridor: ThreatCorridor,
-        at square: Square,
-        on game: ChessGame
-    ) -> Bool {
-        guard game.piece(at: square)?.player == corridor.piece.player.opponent else {
-            return false
-        }
+    private static func layer(_ root: Entity, named name: String) -> Entity {
+        if let existing = root.children.first(where: { $0.name == name }) { return existing }
+        let fresh = Entity()
+        fresh.name = name
+        root.addChild(fresh)
+        return fresh
+    }
 
-        return corridor.endpoint == square || (
-            corridor.endpoint == nil && corridor.threatenedSquares.contains(square)
-        )
+    private static func syncBoardBase(in root: Entity, opacity: Float) {
+        let base: Entity
+        if let existing = root.children.first(where: { $0.name == "board-base" }) {
+            base = existing
+        } else {
+            base = makeBoardBase(opacity: opacity)
+            base.name = "board-base"
+            // Base sits behind everything; keep layer order stable.
+            root.addChild(base, preservingWorldTransform: false)
+            return
+        }
+        for child in base.children {
+            if child.components[OpacityComponent.self]?.opacity != opacity {
+                child.components.set(OpacityComponent(opacity: opacity))
+            }
+        }
+    }
+
+    private static func syncTile(
+        in tiles: Entity, square: Square, at position: SIMD3<Float>, opacity: Float
+    ) {
+        let name = "square-\(square.algebraic)"
+        if let tile = tiles.children.first(where: { $0.name == name }) {
+            if tile.components[OpacityComponent.self]?.opacity != opacity {
+                tile.components.set(OpacityComponent(opacity: opacity))
+            }
+            return
+        }
+        tiles.addChild(makeSquare(square, at: position, opacity: opacity))
+    }
+
+    private static func syncPiece(
+        in pieces: Entity,
+        bySquare: inout [String: Entity],
+        square: Square,
+        at position: SIMD3<Float>,
+        piece: Piece?,
+        palette: PiecePalette,
+        paletteID: Int
+    ) {
+        guard let piece else {
+            if let stale = bySquare.removeValue(forKey: square.algebraic) {
+                stale.removeFromParent()
+            }
+            return
+        }
+        let name = "piece-\(square.algebraic)-\(piece.kind.rawValue)-\(piece.player.rawValue)-\(paletteID)"
+        if let existing = bySquare.removeValue(forKey: square.algebraic) {
+            guard existing.name != name else { return }
+            existing.removeFromParent()
+        }
+        let pieceEntity = makePiece(piece, palette: palette)
+        pieceEntity.name = name
+        pieceEntity.position = position + [0, tileHeight / 2, 0]
+        pieces.addChild(pieceEntity)
+    }
+
+    private static func paletteFingerprint(_ palette: PiecePalette) -> String {
+        let colors = [
+            palette.colors(for: .white).piece, palette.colors(for: .white).accent,
+            palette.colors(for: .black).piece, palette.colors(for: .black).accent,
+        ]
+        return colors.map { color in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return "\(r),\(g),\(b),\(a)"
+        }.joined(separator: "|")
     }
 
     static func square(from entity: Entity) -> Square? {
@@ -722,6 +791,10 @@ enum RealityBoardScene {
             if current.name.hasPrefix("square-"),
                let square = Square(String(current.name.dropFirst("square-".count))) {
                 return square
+            }
+            if current.name.hasPrefix("piece-") {
+                let token = String(current.name.dropFirst("piece-".count).prefix(2))
+                if let square = Square(token) { return square }
             }
             candidate = current.parent
         }
