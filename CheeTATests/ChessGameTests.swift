@@ -830,6 +830,37 @@ final class ChessGameTests: XCTestCase {
         )
     }
 
+    func testGroupedThreatCorridorsMatchPerSquareFiltering() {
+        for mode in [ThreatDisplayMode.enemyContact, ThreatDisplayMode.allThreats] {
+            let game = ChessGame()
+            game.load(.midgame)
+            play("c3", "d5", in: game)
+
+            let grouped = game.groupedThreatCorridors(for: mode)
+            let corridors = game.threatCorridors(for: mode)
+            for rank in 0..<8 {
+                for file in 0..<8 {
+                    let square = Square(file: file, rank: rank)!
+                    let expected = corridors.filter { corridor in
+                        guard game.piece(at: square)?.player == corridor.piece.player.opponent else {
+                            return false
+                        }
+                        return corridor.endpoint == square
+                            || (corridor.endpoint == nil
+                                && corridor.threatenedSquares.contains(square))
+                    }
+                    XCTAssertEqual(
+                        Set(grouped[square] ?? []), Set(expected),
+                        "grouped corridors at \(square.algebraic) (\(mode))"
+                    )
+                }
+            }
+            // Repeated reads must agree with each other (cache consistency).
+            XCTAssertEqual(grouped, game.groupedThreatCorridors(for: mode))
+            XCTAssertEqual(game.candidatePulseSquares, game.candidatePulseSquares)
+        }
+    }
+
     private func makeBoard(_ entries: [(String, PieceKind, Player)]) -> [Square: Piece] {
         Dictionary(uniqueKeysWithValues: entries.map { notation, kind, player in
             (Square(notation)!, Piece(kind: kind, player: player))

@@ -105,8 +105,21 @@ struct GameBrowserView: View {
         }
     }
 
-    private func savedCard(_ document: GameDocument) -> some View {
+    /// Parsed end positions by document, so scrolling the shelf never
+    /// re-parses FEN on every card render.
+    private static var finalBoardCache: [UUID: (fen: String, board: [Square: Piece])] = [:]
+
+    private func finalBoard(for document: GameDocument) -> [Square: Piece] {
+        if let cached = Self.finalBoardCache[document.id], cached.fen == document.finalFEN {
+            return cached.board
+        }
         let board = (try? ChessGame.board(fromFEN: document.finalFEN)) ?? [:]
+        Self.finalBoardCache[document.id] = (document.finalFEN, board)
+        return board
+    }
+
+    private func savedCard(_ document: GameDocument) -> some View {
+        let board = finalBoard(for: document)
         return Button {
             select(.saved(document))
             dismiss()

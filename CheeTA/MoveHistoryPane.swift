@@ -22,7 +22,13 @@ struct MoveHistoryPane: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // Collected once per body pass; the per-row badge check is a set lookup.
+        // No parent means no variations, matching the old per-row behavior.
+        let variationForks: Set<String> = {
+            guard let parent = session.parentID ?? session.documentID else { return [] }
+            return savedGames.siblingForkKeys(parentID: parent, excluding: session.documentID)
+        }()
+        return NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if canSave {
@@ -30,9 +36,9 @@ struct MoveHistoryPane: View {
                 }
                 columnHeader
                 List {
-                    startRow
+                    startRow(variationForks: variationForks)
                     ForEach(rows) { row in
-                        moveRow(row)
+                        moveRow(row, variationForks: variationForks)
                     }
                 }
                 .listStyle(.plain)
@@ -107,7 +113,7 @@ struct MoveHistoryPane: View {
         .background(.bar)
     }
 
-    private var startRow: some View {
+    private func startRow(variationForks: Set<String>) -> some View {
         HStack(spacing: 0) {
             Text("·")
                 .frame(width: 36, alignment: .trailing)
@@ -125,13 +131,14 @@ struct MoveHistoryPane: View {
         .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
         .listRowSeparator(.hidden)
         .overlay(alignment: .leading) {
-            if session.forkPlyIndex == nil, session.parentID != nil || hasSavedSiblings(forkPlyIndex: nil) {
+            if session.forkPlyIndex == nil,
+               session.parentID != nil || variationForks.contains("opening") {
                 badgeButton(forkPlyIndex: nil)
             }
         }
     }
 
-    private func moveRow(_ row: HistoryRow) -> some View {
+    private func moveRow(_ row: HistoryRow, variationForks: Set<String>) -> some View {
         HStack(spacing: 0) {
             Text("\(row.moveNumber)")
                 .font(.system(.body, design: .monospaced))
@@ -139,7 +146,7 @@ struct MoveHistoryPane: View {
                 .foregroundStyle(.secondary)
 
             if let white = row.white {
-                plyCell(white)
+                plyCell(white, variationForks: variationForks)
             } else {
                 Text("—")
                     .foregroundStyle(.tertiary)
@@ -149,7 +156,7 @@ struct MoveHistoryPane: View {
             }
 
             if let black = row.black {
-                plyCell(black)
+                plyCell(black, variationForks: variationForks)
             } else {
                 Color.clear
                     .frame(maxWidth: .infinity)
@@ -160,7 +167,7 @@ struct MoveHistoryPane: View {
         .listRowSeparator(.hidden)
     }
 
-    private func plyCell(_ cell: HistoryCell) -> some View {
+    private func plyCell(_ cell: HistoryCell, variationForks: Set<String>) -> some View {
         cellChrome(
             title: cell.notation,
             marks: cell.marks,
@@ -175,7 +182,8 @@ struct MoveHistoryPane: View {
             onInspect(.ply(cell.plyIndex))
         }
         .overlay(alignment: .topTrailing) {
-            if session.forkPlyIndex == cell.plyIndex || hasSavedSiblings(forkPlyIndex: cell.plyIndex) {
+            if session.forkPlyIndex == cell.plyIndex
+                || variationForks.contains(String(cell.plyIndex)) {
                 badgeButton(forkPlyIndex: cell.plyIndex)
             }
         }
@@ -308,14 +316,6 @@ struct MoveHistoryPane: View {
             return .now
         }
         return .none
-    }
-
-    private func hasSavedSiblings(forkPlyIndex: Int?) -> Bool {
-        let parent = session.parentID ?? session.documentID
-        guard let parent else { return false }
-        return !savedGames.siblings(parentID: parent, forkPlyIndex: forkPlyIndex)
-            .filter { $0.id != session.documentID }
-            .isEmpty
     }
 
     private func badgeButton(forkPlyIndex: Int?) -> some View {

@@ -1564,7 +1564,9 @@ private struct ChessBoardView: View {
     var legalTargets: Set<Square>? = nil
 
     var body: some View {
-        let visibleCorridors = game.threatCorridors(for: threatDisplayMode)
+        // Both are cached in ChessGame; read once, not once per square.
+        let corridorsBySquare = game.groupedThreatCorridors(for: threatDisplayMode)
+        let pulseSquares = game.candidatePulseSquares
 
         VStack(spacing: 0) {
             ForEach(Array((0..<8).reversed()), id: \.self) { rank in
@@ -1578,11 +1580,9 @@ private struct ChessBoardView: View {
                             isLegalTarget: (legalTargets ?? game.legalTargets).contains(square),
                             isLastMove: game.lastMove?.from == square || game.lastMove?.to == square,
                             isCheckedKing: game.isKingInCheck(at: square),
-                            isCandidate: game.candidatePulseSquares.contains(square),
+                            isCandidate: pulseSquares.contains(square),
                             piecePalette: piecePalette,
-                            threatCorridors: visibleCorridors.filter {
-                                marksThreatenedPiece($0, at: square)
-                            }
+                            threatCorridors: corridorsBySquare[square] ?? []
                         ) {
                             (onTap ?? { game.tap($0) })(square)
                         }
@@ -1597,18 +1597,6 @@ private struct ChessBoardView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chess board")
-    }
-
-    /// Enemy-contact corridors have a concrete endpoint; the optional broad
-    /// threat map does not. Both presentations mark a piece, never open path.
-    private func marksThreatenedPiece(_ corridor: ThreatCorridor, at square: Square) -> Bool {
-        guard game.piece(at: square)?.player == corridor.piece.player.opponent else {
-            return false
-        }
-
-        return corridor.endpoint == square || (
-            corridor.endpoint == nil && corridor.threatenedSquares.contains(square)
-        )
     }
 }
 

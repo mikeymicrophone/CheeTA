@@ -83,6 +83,17 @@ final class SavedGameStore: ObservableObject {
         documents.filter { $0.parentID == parentID && $0.forkPlyIndex == forkPlyIndex }
     }
 
+    /// Every fork position with a saved variation under `parentID`, in one
+    /// pass, so a history list can check badges without filtering per row.
+    func siblingForkKeys(parentID: UUID?, excluding excludedID: UUID?) -> Set<String> {
+        var keys: Set<String> = []
+        for document in documents {
+            guard document.parentID == parentID, document.id != excludedID else { continue }
+            keys.insert(document.forkPlyIndex.map(String.init) ?? "opening")
+        }
+        return keys
+    }
+
     private func decodeFile(at url: URL) throws -> GameDocument {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         if let size = values.fileSize, size > Self.maxFileBytes {

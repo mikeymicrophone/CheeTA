@@ -375,13 +375,19 @@ private final class BoardLightRig {
     private static let calmColor = UIColor(red: 1.0, green: 0.94, blue: 0.86, alpha: 1)
     private static let glowColor = UIColor(red: 1.0, green: 0.83, blue: 0.58, alpha: 1)
 
+    private static let tumbleAxis = normalize(SIMD3<Float>(0.24, 1, 0.16))
+
     var isLoose = false {
         didSet {
             guard isLoose != oldValue else { return }
-            if isLoose { elapsed = 0 }
+            if isLoose {
+                elapsed = 0
+                didRestoreBaseIntensity = false
+            }
             nextJolt = 0
         }
     }
+    private var didRestoreBaseIntensity = false
 
     private let root = Entity()
     private let bulb = Entity()
@@ -550,12 +556,11 @@ private final class BoardLightRig {
             )
         )
         bulb.isEnabled = true
-        bulb.components.set(OpacityComponent(opacity: 1))
+        if bulb.components[OpacityComponent.self]?.opacity != 1 {
+            bulb.components.set(OpacityComponent(opacity: 1))
+        }
         // A lazy tumble so the filament catches the eye from every angle.
-        bulb.orientation = simd_quatf(
-            angle: Float(time * 0.85),
-            axis: normalize([0.24, 1, 0.16])
-        )
+        bulb.orientation = simd_quatf(angle: Float(time * 0.85), axis: Self.tumbleAxis)
         halo.scale = .init(repeating: 0.9 + 0.3 * flicker)
         halo.components.set(OpacityComponent(opacity: 0.55 + 0.45 * flicker))
     }
@@ -567,13 +572,16 @@ private final class BoardLightRig {
         root.position += (Self.home - root.position) * blend
         let fade = (bulb.components[OpacityComponent.self]?.opacity ?? 1) * (1 - blend)
 
-        root.components.set(
-            PointLightComponent(
-                color: Self.calmColor,
-                intensity: Self.baseIntensity,
-                attenuationRadius: 60
+        if !didRestoreBaseIntensity {
+            root.components.set(
+                PointLightComponent(
+                    color: Self.calmColor,
+                    intensity: Self.baseIntensity,
+                    attenuationRadius: 60
+                )
             )
-        )
+            didRestoreBaseIntensity = true
+        }
 
         if fade < 0.03 && length(Self.home - root.position) < 0.05 {
             root.position = Self.home
@@ -583,7 +591,9 @@ private final class BoardLightRig {
             return
         }
 
-        bulb.components.set(OpacityComponent(opacity: fade))
+        if bulb.components[OpacityComponent.self]?.opacity != fade {
+            bulb.components.set(OpacityComponent(opacity: fade))
+        }
     }
 }
 
