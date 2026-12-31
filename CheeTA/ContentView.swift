@@ -42,6 +42,13 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var autosaveTask: Task<Void, Never>?
     @State private var pendingCommit: PendingForkCommit?
+    @State private var opponentMode: OpponentMode = .twoPlayer
+    @State private var isAIThinking = false
+    @State private var aiTask: Task<Void, Never>?
+
+    private var isCompact: Bool {
+        horizontalSizeClass == .compact
+    }
 
     var body: some View {
         dialogs(attachedTo: stagedBoard)
@@ -155,6 +162,23 @@ struct ContentView: View {
                 title: session.title
             )
             scheduleAutosave()
+        }
+        .onChange(of: game.currentPlayer) { _, _ in
+            scheduleAIMoveIfNeeded()
+        }
+        .onChange(of: opponentMode) { _, _ in
+            cancelAIMove()
+            scheduleAIMoveIfNeeded()
+        }
+        .onChange(of: history.cursor) { _, _ in
+            if history.isInspecting {
+                cancelAIMove()
+            } else {
+                scheduleAIMoveIfNeeded()
+            }
+        }
+        .onDisappear {
+            cancelAIMove()
         }
     }
 
@@ -324,13 +348,77 @@ struct ContentView: View {
         }
         .onChange(of: replay.isPlaying) { _, playing in
             if !playing, !history.isInspecting {
-                DispatchQueue.main.async { suppressCutSceneTriggers = false }
+                DispatchQueue.main.async {
+                    suppressCutSceneTriggers = false
+                    scheduleAIMoveIfNeeded()
+                }
+            }
+        }
+    }
+
+    private func cancelAIMove() {
+        aiTask?.cancel()
+        aiTask = nil
+        isAIThinking = false
+    }
+
+    private func scheduleAIMoveIfNeeded() {
+        guard let difficulty = opponentMode.aiDifficulty,
+              game.currentPlayer == .black,
+              !game.status.isFinished,
+              !replay.isPlaying,
+              !history.isInspecting,
+              game.pendingPromotion == nil,
+              !isApplyingCommittedMove else {
+            return
+        }
+
+        cancelAIMove()
+        let snapshot = ChessPosition(game: game)
+        let expectedPlyCount = game.plies.count
+        let expectedFEN = game.fen
+        isAIThinking = true
+
+        aiTask = Task {
+            let clock = ContinuousClock()
+            let started = clock.now
+            let move = await ChessAI.bestMoveAsync(in: snapshot, difficulty: difficulty)
+            guard !Task.isCancelled else { return }
+
+            // Brief beat so the player sees their own piece land before the AI replies.
+            let elapsed = started.duration(to: clock.now)
+            let minimumBeat: Duration = .milliseconds(180)
+            if elapsed < minimumBeat {
+                try? await Task.sleep(for: minimumBeat - elapsed)
+            }
+            guard !Task.isCancelled else { return }
+
+            isAIThinking = false
+            aiTask = nil
+
+            guard let move,
+                  opponentMode.aiDifficulty == difficulty,
+                  game.currentPlayer == .black,
+                  game.plies.count == expectedPlyCount,
+                  game.fen == expectedFEN,
+                  !game.status.isFinished,
+                  !replay.isPlaying,
+                  !history.isInspecting,
+                  game.pendingPromotion == nil,
+                  !isApplyingCommittedMove else {
+                return
+            }
+
+            withAnimation(.snappy(duration: 0.2)) {
+                game.clearSelection()
+                apply(move, to: game)
             }
         }
     }
 
     private func startReplay(lastPlies: Int?) {
         if isApplyingCommittedMove { return }
+        cancelAIMove()
         if history.isInspecting {
             inspectProbe = nil
             history.returnToLive(in: game)
@@ -361,6 +449,7 @@ struct ContentView: View {
     }
 
     private func undo(plies: Int) {
+        cancelAIMove()
         suppressCutSceneTriggers = true
         let undone = game.undo(plies: plies)
         guard undone > 0 else {
@@ -380,6 +469,7 @@ struct ContentView: View {
         // suppression only after it has had a chance to observe them.
         DispatchQueue.main.async {
             suppressCutSceneTriggers = false
+            scheduleAIMoveIfNeeded()
         }
     }
 
@@ -389,6 +479,7 @@ struct ContentView: View {
 
     private func undoFromMenu(plies: Int) {
         if isApplyingCommittedMove { return }
+        cancelAIMove()
         if history.isInspecting {
             returnToLive()
         }
@@ -440,7 +531,7 @@ struct ContentView: View {
     }
 
     private func handleBoardTap(_ square: Square) {
-        if isApplyingCommittedMove { return }
+        if isApplyingCommittedMove || isAIThinking { return }
         if replay.isPlaying {
             replay.stop(in: game)
             return
@@ -454,6 +545,7 @@ struct ContentView: View {
 
     private func inspect(_ target: HistoryCursor) {
         if isApplyingCommittedMove { return }
+        cancelAIMove()
         if replay.isPlaying { replay.stop(in: game) }
         suppressCutSceneTriggers = true
         history.show(target, in: game)
@@ -464,7 +556,10 @@ struct ContentView: View {
         if replay.isPlaying { replay.stop(in: game) }
         inspectProbe = nil
         history.returnToLive(in: game)
-        DispatchQueue.main.async { suppressCutSceneTriggers = false }
+        DispatchQueue.main.async {
+            suppressCutSceneTriggers = false
+            scheduleAIMoveIfNeeded()
+        }
     }
 
     private func prepareInspectProbe(for target: HistoryCursor) {
@@ -627,6 +722,7 @@ struct ContentView: View {
             apply(move, to: game)
             onApplied()
             isApplyingCommittedMove = false
+            scheduleAIMoveIfNeeded()
         }
     }
 
@@ -668,6 +764,7 @@ struct ContentView: View {
     }
 
     private func applyReplacement(_ replacement: GameReplacement) {
+        cancelAIMove()
         if replay.isPlaying { replay.stop(in: game) }
         inspectProbe = nil
         history.returnToLive(in: game)
@@ -707,7 +804,10 @@ struct ContentView: View {
             }
         }
         cutSceneLog = CutSceneEvent.derived(from: game.plies)
-        DispatchQueue.main.async { suppressCutSceneTriggers = false }
+        DispatchQueue.main.async {
+            suppressCutSceneTriggers = false
+            scheduleAIMoveIfNeeded()
+        }
     }
 
     private func dismissLiveCutScenes() {
@@ -757,6 +857,7 @@ struct ContentView: View {
     }
 
     private func restoreDiscardedLine(_ discarded: DiscardedLine) {
+        cancelAIMove()
         if replay.isPlaying { replay.stop(in: game) }
         suppressCutSceneTriggers = true
         inspectProbe = nil
@@ -774,7 +875,10 @@ struct ContentView: View {
         } catch {
             savedGames.report(error.localizedDescription)
         }
-        DispatchQueue.main.async { suppressCutSceneTriggers = false }
+        DispatchQueue.main.async {
+            suppressCutSceneTriggers = false
+            scheduleAIMoveIfNeeded()
+        }
     }
 
     private static func defaultGameTitle() -> String {
@@ -886,20 +990,155 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private var primaryColumn: some View {
+        if isCompact {
+            compactStage
+        } else {
+            regularStage
+        }
+    }
+
+    private var regularStage: some View {
         NavigationStack {
             VStack(spacing: 20) {
                 board
+                    .overlay(alignment: .top) { aiThinkingOverlay }
                     .overlay(alignment: .bottom) { replayOverlay }
                     .animation(.snappy(duration: 0.24), value: replay.progress)
+                    .animation(.snappy(duration: 0.2), value: isAIThinking)
                 controlBar
             }
             .padding(24)
             .toolbar(.hidden, for: .navigationBar)
             .inspector(isPresented: isHistoryPresented) {
-                historyPane
+                historyPane(onDismiss: nil)
                     .inspectorColumnWidth(min: 260, ideal: 304, max: 380)
             }
+        }
+    }
+
+    private var compactStage: some View {
+        NavigationStack {
+            Group {
+                if windowIsLandscape {
+                    HStack(spacing: 10) {
+                        compactBoard
+                            .overlay(alignment: .top) { aiThinkingOverlay }
+                            .overlay(alignment: .bottom) { replayOverlay }
+                            .animation(.snappy(duration: 0.24), value: replay.progress)
+                            .animation(.snappy(duration: 0.2), value: isAIThinking)
+                        compactLandscapeRail
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                } else {
+                    VStack(spacing: 10) {
+                        compactHeader
+                        compactBoard
+                            .overlay(alignment: .bottom) { replayOverlay }
+                            .animation(.snappy(duration: 0.24), value: replay.progress)
+                        compactControlBar
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .sheet(isPresented: isHistoryPresented) {
+            historyPane {
+                isHistoryPresented.wrappedValue = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isSceneControlsPresented) {
+            NavigationStack {
+                ScrollView {
+                    sceneControls
+                }
+                .navigationTitle("Scene")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isSceneControlsPresented = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var compactHeader: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                if isAIThinking {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Circle()
+                        .fill(piecePalette.pieceColor(for: game.currentPlayer))
+                        .frame(width: 10, height: 10)
+                        .overlay {
+                            Circle().stroke(.primary.opacity(0.25), lineWidth: 1)
+                        }
+                }
+                Text(isAIThinking ? "AI thinking…" : game.statusText)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule())
+
+            Spacer(minLength: 4)
+
+            Menu {
+                opponentMenuItems
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: opponentMode.isAI ? "cpu" : "person.2")
+                        .font(.caption.weight(.semibold))
+                    Text(opponentMode.shortName)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(opponentMode.isAI ? Color.purple : Color.primary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(.regularMaterial, in: Capsule())
+            }
+            .accessibilityLabel("Opponent: \(opponentMode.displayName)")
+        }
+    }
+
+    @ViewBuilder
+    private var aiThinkingOverlay: some View {
+        if isAIThinking {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("AI thinking…")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay {
+                Capsule().stroke(.white.opacity(0.14), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+            .padding(.top, 14)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityLabel("AI is thinking")
         }
     }
 
@@ -914,7 +1153,7 @@ struct ContentView: View {
         }
     }
 
-    private var historyPane: some View {
+    private func historyPane(onDismiss: (() -> Void)?) -> some View {
         MoveHistoryPane(
             game: game,
             history: history,
@@ -927,7 +1166,8 @@ struct ContentView: View {
             onSave: { saveCurrentGame(asCopy: false) },
             onSaveAs: { saveCurrentGame(asCopy: true) },
             onRestoreDiscarded: requestRestoreDiscarded,
-            onOpenSibling: { replaceGame(.document($0)) }
+            onOpenSibling: { replaceGame(.document($0)) },
+            onDismiss: onDismiss
         )
     }
 
@@ -937,6 +1177,38 @@ struct ContentView: View {
                 key: WindowAspectKey.self,
                 value: geo.size.width > geo.size.height
             )
+        }
+    }
+
+    @ViewBuilder
+    private var compactBoard: some View {
+        switch boardDimension {
+        case .threeD:
+            RealityChessBoardView(
+                game: game,
+                threatDisplayMode: threatDisplayMode,
+                boardOpacity: Float(boardOpacity),
+                piecePalette: piecePalette,
+                isLightLoose: isLightLoose,
+                onTap: handleBoardTap,
+                inspectSelectedSquare: history.isInspecting ? history.selectedSquare : nil,
+                inspectLegalTargets: history.isInspecting ? history.legalTargets : nil
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+        case .twoD:
+            ChessBoardView(
+                game: game,
+                threatDisplayMode: threatDisplayMode,
+                piecePalette: piecePalette,
+                onTap: handleBoardTap,
+                selectedSquare: history.isInspecting ? history.selectedSquare : game.selectedSquare,
+                legalTargets: history.isInspecting ? history.legalTargets : game.legalTargets
+            )
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         }
     }
 
@@ -974,6 +1246,266 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private var opponentMenuItems: some View {
+        Section("Opponent") {
+            Button {
+                opponentMode = .twoPlayer
+            } label: {
+                Label(
+                    "2-Player",
+                    systemImage: opponentMode == .twoPlayer ? "checkmark" : "person.2"
+                )
+            }
+        }
+
+        Section("Play White vs AI") {
+            ForEach(AIDifficulty.allCases) { difficulty in
+                Button {
+                    opponentMode = .ai(difficulty)
+                } label: {
+                    Label(
+                        "vs AI (\(difficulty.displayName))",
+                        systemImage: opponentMode == .ai(difficulty) ? "checkmark" : "cpu"
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var undoMenuItems: some View {
+        if opponentMode.isAI, game.currentPlayer == .white, game.plies.count >= 2 {
+            Button {
+                undoFromMenu(plies: 2)
+            } label: {
+                Label("Undo my last turn (2 moves)", systemImage: "arrow.uturn.backward.circle")
+            }
+            .keyboardShortcut("z", modifiers: .command)
+
+            Button {
+                undoFromMenu(plies: 1)
+            } label: {
+                Label("Undo last move", systemImage: "arrow.uturn.backward")
+            }
+        } else {
+            Button {
+                undoFromMenu(plies: 1)
+            } label: {
+                Label("Undo last move", systemImage: "arrow.uturn.backward")
+            }
+            .keyboardShortcut("z", modifiers: .command)
+
+            Button {
+                undoFromMenu(plies: 2)
+            } label: {
+                Label("Undo local turn (2 moves)", systemImage: "arrow.uturn.backward.circle")
+            }
+            .disabled(game.plies.count < 2)
+        }
+    }
+
+    @ViewBuilder
+    private var positionsMenuItems: some View {
+        Section {
+            Button {
+                isGameBrowserPresented = true
+            } label: {
+                Label("Browse games…", systemImage: "square.grid.2x2")
+            }
+        }
+
+        Section("Jump to a position") {
+            ForEach(PositionPreset.allCases) { preset in
+                Button {
+                    replaceGame(.preset(preset))
+                } label: {
+                    Label(
+                        preset.displayName,
+                        systemImage: game.positionPreset == preset
+                            ? "checkmark"
+                            : preset.systemImage
+                    )
+                }
+            }
+        }
+        Section {
+            Button(role: .destructive) {
+                replaceGame(.reset)
+            } label: {
+                Label("Restart game", systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var replayMenuItems: some View {
+        Section("Replay") {
+            Button {
+                startReplay(lastPlies: nil)
+            } label: {
+                Label("Replay whole game", systemImage: "play.circle")
+            }
+            .disabled(game.plies.isEmpty)
+
+            Button {
+                startReplay(lastPlies: 10)
+            } label: {
+                Label("Replay last 10 moves", systemImage: "gobackward.10")
+            }
+            .disabled(game.plies.count <= 1)
+        }
+
+        Section {
+            Button {
+                isReelPresented = true
+            } label: {
+                Label(
+                    "Cut scene reel (\(cutSceneLog.count))",
+                    systemImage: "film.stack"
+                )
+            }
+            .disabled(cutSceneLog.isEmpty)
+        }
+    }
+
+    private var compactControlBar: some View {
+        HStack(spacing: 10) {
+            compactBarButtons(iconSize: 42)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+    }
+
+    private var compactLandscapeRail: some View {
+        VStack(spacing: 8) {
+            compactBarButtons(iconSize: 38)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+    }
+
+    @ViewBuilder
+    private func compactBarButtons(iconSize: CGFloat) -> some View {
+        Button {
+            isSceneControlsPresented = true
+        } label: {
+            controlIcon(boardDimension.systemImage, isActive: isSceneControlsPresented, size: iconSize)
+        }
+        .accessibilityLabel("Scene")
+        .accessibilityHint("Board dimension, opacity, piece colors, and the light")
+
+        Menu {
+            Section("Threat display") {
+                Picker("Threat display", selection: $threatDisplayMode) {
+                    ForEach(ThreatDisplayMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+            }
+            Text("Enemy Contact shows only corridors that end on an opposing piece. Border weight still shows stacking.")
+        } label: {
+            controlIcon(
+                "shield.lefthalf.filled",
+                tint: .teal,
+                isActive: threatDisplayMode == .allThreats,
+                size: iconSize
+            )
+        }
+        .accessibilityLabel("Threats")
+
+        Menu {
+            undoMenuItems
+        } label: {
+            controlIcon("arrow.uturn.backward", tint: .orange, size: iconSize)
+        }
+        .disabled(!canUndoFromMenu)
+        .accessibilityLabel("Undo")
+
+        Button {
+            isHistoryPresented.wrappedValue.toggle()
+        } label: {
+            controlIcon(
+                "list.bullet.rectangle",
+                tint: .indigo,
+                isActive: isHistoryPresented.wrappedValue,
+                size: iconSize
+            )
+        }
+        .accessibilityLabel("Move history")
+
+        Menu {
+            positionsMenuItems
+        } label: {
+            controlIcon("flag.checkered", tint: .blue, size: iconSize)
+        }
+        .accessibilityLabel("Positions")
+
+        Menu {
+            Menu {
+                opponentMenuItems
+            } label: {
+                Label("Opponent: \(opponentMode.displayName)", systemImage: opponentMode.isAI ? "cpu" : "person.2")
+            }
+
+            if !game.status.isFinished {
+                Menu {
+                    Section("Candidates") {
+                        candidateActions
+                    }
+                    .disabled(!game.isPulseEnabled)
+
+                    Section {
+                        Button {
+                            game.setPulse(enabled: !game.isPulseEnabled)
+                        } label: {
+                            Label(
+                                game.isPulseEnabled ? "Turn off pulsing" : "Turn on pulsing",
+                                systemImage: game.isPulseEnabled ? "circle.slash" : "circle.dotted"
+                            )
+                        }
+                    }
+                } label: {
+                    Label("Candidates", systemImage: "sparkles")
+                }
+            }
+
+            Section {
+                Button {
+                    isFENTransferPresented = true
+                } label: {
+                    Label("Position code (FEN)", systemImage: "arrow.left.arrow.right.square")
+                }
+
+                Button {
+                    isPieceGalleryPresented = true
+                } label: {
+                    Label("Piece gallery", systemImage: "cube.transparent")
+                }
+            }
+
+            if !game.plies.isEmpty || !cutSceneLog.isEmpty {
+                Menu {
+                    replayMenuItems
+                } label: {
+                    Label("Replay & Cut scenes", systemImage: "play.rectangle")
+                }
+            }
+        } label: {
+            controlIcon(
+                "ellipsis.circle",
+                tint: .purple,
+                isActive: game.isChoosingCandidates || replay.isPlaying,
+                size: iconSize
+            )
+        }
+        .accessibilityLabel("More tools")
+    }
+
     /// Every control collapses to one icon. Pick-one settings live in menus;
     /// the scene group needs a popover because a knob cannot live in a menu.
     private var controlBar: some View {
@@ -990,6 +1522,18 @@ struct ContentView: View {
                     .frame(idealWidth: 340)
                     .presentationCompactAdaptation(.popover)
             }
+
+            Menu {
+                opponentMenuItems
+            } label: {
+                controlIcon(
+                    opponentMode.isAI ? "cpu" : "person.2",
+                    tint: .purple,
+                    isActive: opponentMode.isAI
+                )
+            }
+            .accessibilityLabel("Opponent: \(opponentMode.displayName)")
+            .accessibilityHint("Choose 2-Player or play against the tactical AI")
 
             Menu {
                 Section("Threat display") {
@@ -1038,19 +1582,7 @@ struct ContentView: View {
             }
 
             Menu {
-                Button {
-                    undoFromMenu(plies: 1)
-                } label: {
-                    Label("Undo last move", systemImage: "arrow.uturn.backward")
-                }
-                .keyboardShortcut("z", modifiers: .command)
-
-                Button {
-                    undoFromMenu(plies: 2)
-                } label: {
-                    Label("Undo local turn (2 moves)", systemImage: "arrow.uturn.backward.circle")
-                }
-                .disabled(game.plies.count < 2)
+                undoMenuItems
             } label: {
                 controlIcon("arrow.uturn.backward", tint: .orange)
             }
@@ -1067,35 +1599,7 @@ struct ContentView: View {
             .accessibilityHint("Shows or hides the move list")
 
             Menu {
-                Section {
-                    Button {
-                        isGameBrowserPresented = true
-                    } label: {
-                        Label("Browse games…", systemImage: "square.grid.2x2")
-                    }
-                }
-
-                Section("Jump to a position") {
-                    ForEach(PositionPreset.allCases) { preset in
-                        Button {
-                            replaceGame(.preset(preset))
-                        } label: {
-                            Label(
-                                preset.displayName,
-                                systemImage: game.positionPreset == preset
-                                    ? "checkmark"
-                                    : preset.systemImage
-                            )
-                        }
-                    }
-                }
-                Section {
-                    Button(role: .destructive) {
-                        replaceGame(.reset)
-                    } label: {
-                        Label("Restart game", systemImage: "arrow.counterclockwise")
-                    }
-                }
+                positionsMenuItems
             } label: {
                 controlIcon("flag.checkered", tint: .blue)
             }
@@ -1118,32 +1622,7 @@ struct ContentView: View {
             .accessibilityHint("Inspect each chess piece up close")
 
             Menu {
-                Section("Replay") {
-                    Button {
-                        startReplay(lastPlies: nil)
-                    } label: {
-                        Label("Replay whole game", systemImage: "play.circle")
-                    }
-
-                    Button {
-                        startReplay(lastPlies: 10)
-                    } label: {
-                        Label("Replay last 10 moves", systemImage: "gobackward.10")
-                    }
-                    .disabled(game.plies.count <= 1)
-                }
-
-                Section {
-                    Button {
-                        isReelPresented = true
-                    } label: {
-                        Label(
-                            "Cut scene reel (\(cutSceneLog.count))",
-                            systemImage: "film.stack"
-                        )
-                    }
-                    .disabled(cutSceneLog.isEmpty)
-                }
+                replayMenuItems
             } label: {
                 controlIcon(
                     "play.rectangle",
@@ -1163,12 +1642,13 @@ struct ContentView: View {
     private func controlIcon(
         _ systemImage: String,
         tint: Color = .indigo,
-        isActive: Bool = false
+        isActive: Bool = false,
+        size: CGFloat = 46
     ) -> some View {
         Image(systemName: systemImage)
-            .font(.system(size: 19, weight: .semibold))
+            .font(.system(size: size * 0.41, weight: .semibold))
             .foregroundStyle(isActive ? AnyShapeStyle(.white) : AnyShapeStyle(tint))
-            .frame(width: 46, height: 46)
+            .frame(width: size, height: size)
             .background {
                 Circle()
                     .fill(isActive ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.14)))
@@ -1764,32 +2244,41 @@ private struct PawnTaper: Shape {
 private struct PromotionPicker: View {
     let player: Player
     let choose: (PieceKind) -> Void
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var isCompact: Bool {
+        horizontalSizeClass == .compact
+    }
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.5)
                 .ignoresSafeArea()
 
-            VStack(spacing: 18) {
+            VStack(spacing: isCompact ? 14 : 18) {
                 Text("PROMOTION")
-                    .font(.system(size: 16, weight: .black, design: .rounded))
+                    .font(.system(size: isCompact ? 13 : 16, weight: .black, design: .rounded))
                     .tracking(2)
                     .foregroundStyle(.secondary)
                 Text("Who does this pawn become?")
-                    .font(.system(size: 28, weight: .heavy, design: .rounded))
+                    .font(.system(size: isCompact ? 22 : 28, weight: .heavy, design: .rounded))
+                    .multilineTextAlignment(.center)
 
-                HStack(spacing: 12) {
+                HStack(spacing: isCompact ? 8 : 12) {
                     ForEach(PendingPromotion.choices, id: \.self) { kind in
                         Button {
                             choose(kind)
                         } label: {
-                            VStack(spacing: 8) {
+                            VStack(spacing: isCompact ? 5 : 8) {
                                 Text(Piece(kind: kind, player: player).symbol)
-                                    .font(.system(size: 48, weight: .regular, design: .serif))
+                                    .font(.system(size: isCompact ? 36 : 48, weight: .regular, design: .serif))
                                 Text(kind.rawValue.capitalized)
                                     .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
-                            .frame(width: 88, height: 106)
+                            .frame(maxWidth: isCompact ? .infinity : 88)
+                            .frame(height: isCompact ? 84 : 106)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(player == .white ? .cyan : .purple)
@@ -1797,10 +2286,10 @@ private struct PromotionPicker: View {
                     }
                 }
             }
-            .padding(26)
+            .padding(isCompact ? 18 : 26)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .shadow(color: .black.opacity(0.3), radius: 24, y: 12)
-            .padding(24)
+            .padding(isCompact ? 14 : 24)
         }
     }
 }

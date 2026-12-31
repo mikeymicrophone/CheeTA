@@ -117,10 +117,13 @@ struct ReplayBadge: View {
                 Text(progress.title.uppercased())
                     .font(.system(size: 12, weight: .heavy))
                     .tracking(1.2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
 
                 Text("\(progress.step)/\(progress.total)")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

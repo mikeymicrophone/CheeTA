@@ -37,6 +37,7 @@ let package = Package(
             sources: [
                 "ChessTypes.swift",
                 "ChessGame.swift",
+                "ChessAI.swift",
                 "GameLibrary.swift",
                 "PlyNotation.swift",
                 "GameDocument.swift",

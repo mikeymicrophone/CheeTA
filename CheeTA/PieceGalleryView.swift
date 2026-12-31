@@ -9,9 +9,14 @@ struct PieceGalleryView: View {
     let palette: PiecePalette
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedKind: PieceKind = .pawn
     @State private var selectedPlayer: Player = .white
     @State private var inspectionEpoch = 0
+
+    private var isCompact: Bool {
+        horizontalSizeClass == .compact
+    }
 
     var body: some View {
         NavigationStack {
@@ -29,17 +34,17 @@ struct PieceGalleryView: View {
                         Text("Black").tag(Player.black)
                     }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, isCompact ? 16 : 24)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial)
 
                     Spacer(minLength: 0)
                         .allowsHitTesting(false)
 
-                    HStack(spacing: 12) {
-                        Label("Drag to tumble", systemImage: "rotate.3d")
-                        Label("Twist to roll", systemImage: "rotate.right")
-                        Label("Pinch to zoom", systemImage: "arrow.up.left.and.arrow.down.right")
+                    HStack(spacing: isCompact ? 10 : 12) {
+                        Label(isCompact ? "Drag" : "Drag to tumble", systemImage: "rotate.3d")
+                        Label(isCompact ? "Twist" : "Twist to roll", systemImage: "rotate.right")
+                        Label(isCompact ? "Pinch" : "Pinch to zoom", systemImage: "arrow.up.left.and.arrow.down.right")
 
                         Spacer(minLength: 0)
 
@@ -53,33 +58,35 @@ struct PieceGalleryView: View {
                         }
                         .accessibilityLabel("Reset piece view")
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, isCompact ? 12 : 16)
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.48), in: Capsule())
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, isCompact ? 12 : 16)
                     .padding(.bottom, 8)
 
                     VStack(spacing: 4) {
                         Text(selectedKind.displayName.uppercased())
-                            .font(.system(size: 25, weight: .black, design: .rounded))
+                            .font(.system(size: isCompact ? 21 : 25, weight: .black, design: .rounded))
                             .tracking(1.6)
 
                         Text(selectedKind.galleryDescription)
-                            .font(.subheadline)
+                            .font(isCompact ? .footnote : .subheadline)
                             .foregroundStyle(.white.opacity(0.72))
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 450)
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 12)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, isCompact ? 16 : 24)
+                    .padding(.top, isCompact ? 8 : 12)
+                    .padding(.bottom, isCompact ? 8 : 10)
                     .allowsHitTesting(false)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: isCompact ? 8 : 10) {
                             ForEach(PieceKind.galleryOrder, id: \.self) { kind in
                                 Button {
                                     withAnimation(.snappy(duration: 0.18)) {
@@ -88,12 +95,12 @@ struct PieceGalleryView: View {
                                 } label: {
                                     VStack(spacing: 5) {
                                         Text(Piece(kind: kind, player: selectedPlayer).symbol)
-                                            .font(.system(size: 27, design: .serif))
+                                            .font(.system(size: isCompact ? 24 : 27, design: .serif))
                                         Text(kind.shortName)
                                             .font(.caption2.weight(.bold))
                                     }
                                     .foregroundStyle(kind == selectedKind ? .white : palette.pieceColor(for: selectedPlayer))
-                                    .frame(width: 68, height: 62)
+                                    .frame(width: isCompact ? 58 : 68, height: isCompact ? 56 : 62)
                                     .background {
                                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                                             .fill(kind == selectedKind
@@ -105,7 +112,7 @@ struct PieceGalleryView: View {
                                 .accessibilityLabel(kind.displayName)
                             }
                         }
-                        .padding(.horizontal, 24)
+                        .padding(.horizontal, isCompact ? 16 : 24)
                         .padding(.vertical, 10)
                     }
                     .background(.ultraThinMaterial)

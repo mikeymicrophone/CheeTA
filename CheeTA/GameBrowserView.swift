@@ -17,10 +17,17 @@ struct GameBrowserView: View {
     let select: (BrowserPick) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var collection: BrowserCollection = .saved
     @State private var importing = false
 
-    private let columns = [GridItem(.adaptive(minimum: 210), spacing: 16)]
+    private var isCompact: Bool {
+        horizontalSizeClass == .compact
+    }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: isCompact ? 155 : 210), spacing: isCompact ? 12 : 16)]
+    }
 
     var body: some View {
         NavigationStack {
@@ -31,11 +38,11 @@ struct GameBrowserView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.horizontal, isCompact ? 14 : 20)
+                .padding(.vertical, 10)
 
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 16) {
+                    LazyVGrid(columns: columns, spacing: isCompact ? 12 : 16) {
                         switch collection {
                         case .saved:
                             ForEach(savedGames.documents) { document in
@@ -64,7 +71,7 @@ struct GameBrowserView: View {
                             }
                         }
                     }
-                    .padding(20)
+                    .padding(isCompact ? 14 : 20)
                 }
             }
             .navigationTitle("Games")
@@ -234,6 +241,8 @@ struct GameBrowserView: View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .heavy))
             .tracking(0.6)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)

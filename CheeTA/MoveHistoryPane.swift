@@ -13,6 +13,7 @@ struct MoveHistoryPane: View {
     let onSaveAs: () -> Void
     let onRestoreDiscarded: () -> Void
     let onOpenSibling: (GameDocument) -> Void
+    var onDismiss: (() -> Void)? = nil
 
     @State private var showSiblings = false
     @State private var siblingBadge: SiblingBadge?
@@ -58,6 +59,11 @@ struct MoveHistoryPane: View {
                                 .frame(width: 7, height: 7)
                                 .accessibilityLabel("Unsaved changes")
                         }
+                    }
+                }
+                if let onDismiss {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done", action: onDismiss)
                     }
                 }
             }
@@ -202,6 +208,8 @@ struct MoveHistoryPane: View {
                     Text(title)
                         .font(.system(.body, design: .monospaced).weight(highlight == .now ? .semibold : .regular))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     if let marks {
                         markIcons(marks)
                     }
